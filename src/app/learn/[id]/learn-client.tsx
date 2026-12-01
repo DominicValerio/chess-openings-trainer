@@ -1,11 +1,13 @@
+// src/app/learn/[id]/learn-client.tsx
 /* eslint-disable react-hooks/immutability */
 /* eslint-disable react-hooks/set-state-in-effect */
 /* eslint-disable react-hooks/purity */
 "use client";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { Chessboard } from "react-chessboard";
 import { Chess } from "chess.js";
-import { updateLineProgressAction } from "./actions";
+import { updatePositionProgressAction } from "./actions";
+import { ReviewSessionController, SRSData } from "@/lib/srs";
 
 interface MoveRecord {
   san: string;
@@ -35,70 +37,144 @@ export function LearnClient({ repertoire, initialLines }: LearnClientProps) {
   const [currentLineIndex, setCurrentLineIndex] = useState(0);
   const [game] = useState(() => new Chess());
 
-  // Protect against empty arrays gracefully
   const activeLine = initialLines[currentLineIndex] || initialLines[0];
 
-  // Engine state pointers
   const [currentMoveIndex, setCurrentMoveIndex] = useState(0);
   const [boardFen, setBoardFen] = useState("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1");
   const [isLineComplete, setIsLineComplete] = useState(false);
   const [hasFailed, setHasFailed] = useState(false);
   const [revealedCommentary, setRevealedCommentary] = useState("");
+  const [isTransitioning, setIsTransitioning] = useState(false);
+  
+  const timeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const sessionControllerRef = useRef<ReviewSessionController | null>(null);
 
-  // Progress metrics for the entire repertoire session stack
+  // Keep state tracked securely for async timers
+  const stateRef = useRef({ currentMoveIndex, activeLine, isLineComplete, hasFailed, isTransitioning });
+  useEffect(() => {
+    stateRef.current = { currentMoveIndex, activeLine, isLineComplete, hasFailed, isTransitioning };
+  }, [currentMoveIndex, activeLine, isLineComplete, hasFailed, isTransitioning]);
+
   const totalLines = initialLines.length;
   const progressPercentage = totalLines > 0 ? Math.round((currentLineIndex / totalLines) * 100) : 0;
 
-  // Sync board position and reset parameters when the active line sequence shifts
+  // Initialize spacing session on mount
   useEffect(() => {
-    if (!activeLine) return;
+    if (initialLines.length === 0) return;
 
-    game.load(activeLine.initial_fen || "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1");
+    // Convert variation target moves into SRS review states for our session controller
+    const activeReviews: SRSData[] = [];
+    initialLines.forEach((line) => {
+      // Isolate expected target moves matching our practiced repertoire color side
+      line.moves.forEach((move, index) => {
+        const isWhiteMove = index % 2 === 0;
+        const isUserTurn = (repertoire.side === "WHITE" && isWhiteMove) || (repertoire.side === "BLACK" && !isWhiteMove);
+
+        if (isUserTurn) {
+          // Derive baseline state pre-position board FEN
+          const prevFen = index === 0 ? (line.initial_fen || "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1") : line.moves[index - 1].fen;
+          activeReviews.push({
+            fen: prevFen,
+            correctMoveSan: move.san,
+            countCorrect: 0,
+            countWrong: 0,
+            difficulty: 0.5,
+            lastReview: null,
+            halfLife: 1.0,
+            nextReview: new Date().toISOString()
+          });
+        }
+      });
+    });
+
+    sessionControllerRef.current = new ReviewSessionController(
+      activeReviews,
+      [],
+      async (updatedData) => {
+        try {
+          await updatePositionProgressAction({
+            fen: updatedData.fen,
+            correctMoveSan: updatedData.correctMoveSan,
+            wasCorrectFirstTry: updatedData.countWrong === 0,
+          });
+        } catch (e) {
+          console.error("Failed to persist HLR updates:", e);
+        }
+      }
+    );
+  }, [initialLines, repertoire.side]);
+
+  // Board state initializer
+  const initializeLine = useCallback((line: LineItem) => {
+    if (!line) return;
+    if (timeoutRef.current) clearTimeout(timeoutRef.current);
+
+    game.reset();
+    game.load(line.initial_fen || "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1");
+    
     setBoardFen(game.fen());
     setCurrentMoveIndex(0);
     setIsLineComplete(false);
     setHasFailed(false);
+    setIsTransitioning(false);
     setRevealedCommentary("");
 
-    // Auto-reply context: If drilling a Black repertoire line, the engine plays White's first move automatically
-    if (repertoire.side === "BLACK" && activeLine.moves.length > 0) {
-      setTimeout(() => makeComputerMove(0), 450);
+    if (repertoire.side === "BLACK" && line.moves.length > 0) {
+      timeoutRef.current = setTimeout(() => {
+        try {
+          game.move(line.moves[0].san);
+          setBoardFen(game.fen());
+          setCurrentMoveIndex(1);
+          if (line.moves[0].commentary) {
+            setRevealedCommentary(line.moves[0].commentary);
+          }
+        } catch (err) {
+          console.error("Failed executing automated white reply:", err);
+        }
+      }, 450);
     }
-  }, [currentLineIndex, activeLine]);
+  }, [game, repertoire.side]);
+
+  useEffect(() => {
+    initializeLine(activeLine);
+    return () => { if (timeoutRef.current) clearTimeout(timeoutRef.current); };
+  }, [currentLineIndex, activeLine, initializeLine]);
 
   const makeComputerMove = (moveIndex: number) => {
-    if (!activeLine || moveIndex >= activeLine.moves.length) return;
+    if (!activeLine || moveIndex >= activeLine.moves.length || stateRef.current.isTransitioning) return;
 
     const computerMove = activeLine.moves[moveIndex];
-    game.move(computerMove.san);
-    setBoardFen(game.fen());
-    setCurrentMoveIndex(moveIndex + 1);
+    try {
+      game.move(computerMove.san);
+      setBoardFen(game.fen());
+      setCurrentMoveIndex(moveIndex + 1);
 
-    if (computerMove.commentary) {
-      setRevealedCommentary(computerMove.commentary);
+      if (computerMove.commentary) {
+        setRevealedCommentary(computerMove.commentary);
+      }
+    } catch (e) {
+      console.error("Engine failed processing step:", e);
     }
   };
 
   const advanceNextLine = (isSuccess: boolean) => {
     if (!activeLine) return;
 
-    const rating = isSuccess ? 3 : 1;
-    
-    updateLineProgressAction({ 
-      lineId: activeLine.id, 
-      rating 
-    }).catch(err => console.error("Failed to sync SRS metrics:", err));
-
     if (currentLineIndex < totalLines - 1) {
       setCurrentLineIndex(prev => prev + 1);
     } else {
-      // Loop seamlessly back around to the first line sequence without breaking screen canvas frames
-      setCurrentLineIndex(0);
+      if (currentLineIndex === 0) {
+        initializeLine(activeLine);
+      } else {
+        setCurrentLineIndex(0);
+      }
     }
   };
 
-  const onDrop = ({ sourceSquare, targetSquare }: { piece: string; sourceSquare: string; targetSquare: string }): boolean => {
-    if (isLineComplete || hasFailed || !activeLine) return false;
+  const onDrop = useCallback((args: any): boolean => {
+    const { sourceSquare, targetSquare } = args;
+    const state = stateRef.current;
+    if (state.isLineComplete || state.hasFailed || state.isTransitioning || !state.activeLine) return false;
 
     const testGame = new Chess(game.fen());
     try {
@@ -110,51 +186,61 @@ export function LearnClient({ repertoire, initialLines }: LearnClientProps) {
 
       if (!attemptedMove) return false;
 
-      const expectedMove = activeLine.moves[currentMoveIndex];
+      const expectedMove = state.activeLine.moves[state.currentMoveIndex];
 
-      // Validate user played the target SAN sequence
       if (attemptedMove.san === expectedMove.san) {
+        // Log correct attempt to HLR queue controller
+        if (sessionControllerRef.current) {
+          sessionControllerRef.current.handleAttempt(true);
+        }
+
         game.move(attemptedMove.san);
         setBoardFen(game.fen());
 
-        const nextIndex = currentMoveIndex + 1;
+        const nextIndex = state.currentMoveIndex + 1;
         setCurrentMoveIndex(nextIndex);
 
         if (expectedMove.commentary) {
           setRevealedCommentary(expectedMove.commentary);
         }
 
-        // Check if the entire sequence is fully traced
-        if (nextIndex >= activeLine.moves.length) {
+        if (nextIndex >= state.activeLine.moves.length) {
           setIsLineComplete(true);
-          setTimeout(() => advanceNextLine(true), 1000);
+          setIsTransitioning(true);
+          timeoutRef.current = setTimeout(() => advanceNextLine(true), 1000);
         } else {
-          setTimeout(() => makeComputerMove(nextIndex), 500);
+          timeoutRef.current = setTimeout(() => makeComputerMove(nextIndex), 500);
         }
         return true;
       } else {
+        // Log mistake to our active HLR queue controller
+        if (sessionControllerRef.current) {
+          sessionControllerRef.current.handleAttempt(false);
+        }
+
+        setIsTransitioning(true);
         setHasFailed(true);
         setRevealedCommentary(`Incorrect continuation. Your repertoire line calls for: ${expectedMove.san}`);
-        setTimeout(() => advanceNextLine(false), 2200);
+        
+        timeoutRef.current = setTimeout(() => advanceNextLine(false), 2200);
         return false;
       }
     } catch {
       return false;
     }
-  };
+  }, [game]);
 
-  const chessboardOptions: any = {
+  const chessboardOptions = useMemo(() => ({
     id: "LearnBoard",
     position: boardFen,
     boardWidth: 460,
-    allowDragging: !isLineComplete && !hasFailed && totalLines > 0,
+    allowDragging: !isLineComplete && !hasFailed && !isTransitioning && totalLines > 0,
     onPieceDrop: onDrop,
-    boardOrientation: repertoire.side.toLowerCase(),
+    boardOrientation: repertoire.side.toLowerCase() as "white" | "black",
     customDarkSquareStyle: { backgroundColor: "#1e293b" },
     customLightSquareStyle: { backgroundColor: "#e2e8f0" },
-  };
+  }), [boardFen, isLineComplete, hasFailed, isTransitioning, totalLines, repertoire.side, onDrop]);
 
-  // Safe guard layout container for edge instances when a repertoire configuration lacks lines completely
   if (totalLines === 0) {
     return (
       <div className="h-screen bg-slate-950 flex flex-col items-center justify-center text-slate-200 p-4">
@@ -168,8 +254,6 @@ export function LearnClient({ repertoire, initialLines }: LearnClientProps) {
 
   return (
     <div className="flex flex-col h-screen bg-slate-950 text-slate-200 overflow-hidden">
-      
-      {/* 1. VISUAL PROGRESS BAR TOP TRAY FOR ALL REPERTOIRE LINES */}
       <div className="bg-slate-900/40 border-b border-slate-900 px-8 py-4 flex items-center justify-between gap-6">
         <div className="flex-1 max-w-xl">
           <div className="flex justify-between items-center mb-1.5 text-xs font-mono text-slate-400">
@@ -189,10 +273,7 @@ export function LearnClient({ repertoire, initialLines }: LearnClientProps) {
         </div>
       </div>
 
-      {/* 2. DEDICATED TRAINING DESK INTERACTIVE ENVIRONMENT */}
       <div className="grid grid-cols-[1fr_400px] flex-1 overflow-hidden">
-        
-        {/* CENTER INTERACTIVE PIECE CANVAS */}
         <div className="flex flex-col items-center justify-center p-6 bg-slate-950/40">
           <div className="mb-4 text-center">
             <h1 className="text-base font-bold text-slate-300 font-mono tracking-tight bg-slate-900/60 border border-slate-800/40 px-4 py-1.5 rounded-full">
@@ -205,7 +286,6 @@ export function LearnClient({ repertoire, initialLines }: LearnClientProps) {
           </div>
         </div>
 
-        {/* SIDE CONSOLE DESK: INTERPRETATIVE COMMENTARY BOX & AUTOMATION METRICS */}
         <div className="border-l border-slate-900 bg-slate-900/30 p-6 flex flex-col justify-between h-full">
           <div className="space-y-6">
             <div>
@@ -215,7 +295,6 @@ export function LearnClient({ repertoire, initialLines }: LearnClientProps) {
               </p>
             </div>
 
-            {/* Micro-Annotation Dashboard Layer */}
             <div className="bg-slate-950 border border-slate-900/80 rounded-xl p-5 min-h-[180px] flex flex-col justify-between shadow-inner">
               <span className="text-[10px] font-bold text-slate-600 uppercase tracking-wider block">Contextual Position Hints</span>
               <p className={`text-sm mt-3 font-medium leading-relaxed ${hasFailed ? "text-rose-400 font-mono text-xs bg-rose-950/10 border border-rose-500/10 p-2.5 rounded-lg" : "text-slate-300"}`}>
@@ -236,16 +315,15 @@ export function LearnClient({ repertoire, initialLines }: LearnClientProps) {
             </div>
           </div>
 
-          {/* AUTOMATED MONITOR INDICATOR STATUS FOOTER */}
           <div className="pt-4 border-t border-slate-900">
             {isLineComplete && (
               <div className="text-center text-xs font-mono text-emerald-400 font-bold py-5 bg-emerald-950/20 border border-emerald-500/20 rounded-xl animate-pulse">
-                Recording successful repetition loop...
+                Recording successful HLR repetition loop...
               </div>
             )}
             {hasFailed && (
               <div className="text-center text-xs font-mono text-rose-400 font-bold py-5 bg-rose-950/20 border border-rose-500/20 rounded-xl animate-pulse">
-                Updating review scheduling intervals...
+                Updating HLR scheduling intervals...
               </div>
             )}
             {!isLineComplete && !hasFailed && (
@@ -254,7 +332,6 @@ export function LearnClient({ repertoire, initialLines }: LearnClientProps) {
               </div>
             )}
           </div>
-
         </div>
       </div>
     </div>

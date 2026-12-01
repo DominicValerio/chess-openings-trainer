@@ -1,8 +1,10 @@
-edit feature existing thingies
+edit feature existing reportoires
+square move colors
 copy feature
 clean up AI text on screen
 dashboard feature
 make it .org and give it a name, open source
+click on profile picture to delete reportoires 
 like and favorite feature
 chapter/section naming feature?
 more explicit line numbers
@@ -10,3 +12,30 @@ make first move dialogue required
 message system
 profanity filter titles, names, comments etc
 allow starting position from fen and starting position editor
+site logo 
+brilliant symbols great symbols mistake symbols
+engine eval
+right click to delete move
+material count
+
+chess.com OAuth to implement titles
+
+
+
+
+
+REDO training thingy:
+
+first time leraning have a prompt:
+- Play pawn to c4
+- Knight takes bishop c4
+
+second time:
+- What's the best move
+
+on first mistake: Try again
+on second mistake: Try again + give move
+
+on each move:
+[move description]
+[Prompt]

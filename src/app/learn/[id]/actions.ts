@@ -1,17 +1,23 @@
+// src/app/learn/[id]/actions.ts
 "use server";
 
 import { sql } from "@/lib/db";
 import { auth } from "@/auth";
-import { revalidatePath } from "next/cache";
+import { updateSchedulingState, SRSData, DEFAULT_DIFFICULTY } from "@/lib/srs";
 
-interface UpdateLineProgressArgs {
-  lineId: string;
-  rating: number; // 1 = Again, 3 = Good
+interface UpdatePositionProgressArgs {
+  fen: string;
+  correctMoveSan: string;
+  wasCorrectFirstTry: boolean;
 }
 
-export async function updateLineProgressAction({ lineId, rating }: UpdateLineProgressArgs) {
+export async function updatePositionProgressAction({
+  fen,
+  correctMoveSan,
+  wasCorrectFirstTry,
+}: UpdatePositionProgressArgs) {
   try {
-    // 1. Authenticate the user server-side to satisfy the database constraint
+    // 1. Authenticate the user
     const session = await auth();
     const userId = session?.user?.id;
 
@@ -19,68 +25,64 @@ export async function updateLineProgressAction({ lineId, rating }: UpdateLinePro
       throw new Error("Unauthorized access. Active session not found.");
     }
 
-    // 2. Fetch the current FSRS metrics for this specific line and user
-    const progressRecords = await sql<any>(
-      `SELECT * FROM user_line_progress WHERE user_id = $1 AND line_id = $2`,
-      [userId, lineId]
+    // 2. Check for existing SRS card details
+    const existingProgressResult = await sql<any>(
+      `SELECT count_correct, count_wrong, difficulty, last_review, half_life, next_review
+       FROM public.user_srs_data 
+       WHERE user_id = $1 AND fen = $2 AND correct_move_san = $3`,
+      [userId, fen, correctMoveSan]
     );
-    
-    const existingProgress = progressRecords[0];
 
-    // Default FSRS baseline state markers (New state = 0)
-    let stability = 1.0;
-    let difficulty = 5.0;
-    let scheduled_days = 1;
-    let state = 1; // Transition from 0 (New) to 1 (Learning)
+    const existingProgress = existingProgressResult[0];
 
-    if (existingProgress) {
-      // 3. FSRS Memory State Transitions
-      if (rating === 1) {
-        // Failed / "Again" response
-        stability = Math.max(0.5, existingProgress.stability * 0.5);
-        scheduled_days = 1;
-        state = 1; // Keep or move back to Learning state
-      } else {
-        // Successful / "Good" response
-        stability = existingProgress.stability * 2.5; // Memory stability scale multiplier
-        scheduled_days = Math.ceil(stability);
-        state = 2; // Transition into Review state
-      }
+    // Safely map snake_case columns from PostgreSQL to camelCase fields for our HLR engine
+    const currentCardState: SRSData = {
+      fen,
+      correctMoveSan,
+      countCorrect: existingProgress && existingProgress.count_correct != null 
+        ? Number(existingProgress.count_correct) 
+        : 0,
+      countWrong: existingProgress && existingProgress.count_wrong != null 
+        ? Number(existingProgress.count_wrong) 
+        : 0,
+      difficulty: existingProgress && existingProgress.difficulty != null 
+        ? Number(existingProgress.difficulty) 
+        : DEFAULT_DIFFICULTY,
+      lastReview: existingProgress ? existingProgress.last_review : null,
+      halfLife: existingProgress && existingProgress.half_life != null 
+        ? Number(existingProgress.half_life) 
+        : 1.0,
+      nextReview: existingProgress ? existingProgress.next_review : new Date().toISOString(),
+    };
 
-      // Readjust item difficulty metrics slightly based on response
-      difficulty = Math.max(1.0, Math.min(10.0, existingProgress.difficulty + (rating === 3 ? -0.2 : 1.5)));
+    // 3. Compute next states using the local HLR calculator
+    const updates = updateSchedulingState(currentCardState, wasCorrectFirstTry);
 
-      // 4. Update row matching your schema parameters
-      await sql(
-        `UPDATE user_line_progress 
-         SET stability = $1, 
-             difficulty = $2, 
-             scheduled_days = $3, 
-             state = $4,
-             due = NOW() + make_interval(days => $3::int)
-         WHERE user_id = $5 AND line_id = $6`,
-        [stability, difficulty, scheduled_days, state, userId, lineId]
-      );
-    } else {
-      // First time drilling this variant sequence
-      if (rating === 3) {
-        scheduled_days = 3; // Give a clear 3-day buffer for a first-pass pass
-        state = 2;
-      }
+    // 4. Save updates back to database (Upsert pattern)
+    await sql(
+      `INSERT INTO public.user_srs_data (
+        user_id, fen, correct_move_san, count_correct, count_wrong, difficulty, last_review, half_life, next_review
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+      ON CONFLICT (user_id, fen, correct_move_san) DO UPDATE SET
+        count_correct = EXCLUDED.count_correct,
+        count_wrong = EXCLUDED.count_wrong,
+        last_review = EXCLUDED.last_review,
+        half_life = EXCLUDED.half_life,
+        next_review = EXCLUDED.next_review`,
+      [
+        userId,
+        fen,
+        correctMoveSan,
+        updates.countCorrect,
+        updates.countWrong,
+        currentCardState.difficulty,
+        updates.lastReview,
+        updates.halfLife,
+        updates.nextReview,
+      ]
+    );
 
-      // 5. Insert new row passing the structural user_id foreign key reference
-      await sql(
-        `INSERT INTO user_line_progress (user_id, line_id, stability, difficulty, scheduled_days, state, due)
-         VALUES ($1, $2, $3, $4, $5, $6, NOW() + make_interval(days => $5::int))`,
-        [userId, lineId, stability, difficulty, scheduled_days, state]
-      );
-    }
-
-    // Commented out to eliminate race conditions / high-frequency resource load drops
-    // revalidatePath("/learn");
-    
     return { success: true };
-
   } catch (error) {
     console.error("CRITICAL DATABASE FAULT:", error);
     throw new Error("Failed to save SRS interval updates.");

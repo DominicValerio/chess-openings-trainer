@@ -1,7 +1,6 @@
-// src/app/layout.tsx
 import type { Metadata } from "next";
 import Link from "next/link";
-import Image from "next/image"; // Integrated Next.js Image module
+import Image from "next/image";
 import { auth } from "@/auth";
 import { SignIn, SignOut } from "./components/sign-in";
 import "./globals.css";
@@ -31,7 +30,7 @@ export default async function RootLayout({
                 ♞ ChessTrainer
               </Link>
               
-              {/* Only show functional app directories if the player is logged in */}
+              {/* Functional navigation links when logged in */}
               {session?.user && (
                 <nav className="hidden md:flex items-center gap-6">
                   <Link 
@@ -46,6 +45,12 @@ export default async function RootLayout({
                   >
                     Explore Openings
                   </Link>
+                  <Link 
+                    href="/profile" 
+                    className="text-sm font-medium text-slate-300 hover:text-emerald-400 transition-colors"
+                  >
+                    My Repertoires
+                  </Link>
                 </nav>
               )}
             </div>
@@ -54,27 +59,38 @@ export default async function RootLayout({
             <div className="flex items-center gap-4">
               {session?.user ? (
                 <div className="flex items-center gap-4">
-                  <div className="hidden sm:flex flex-col text-right">
-                    <span className="text-xs text-slate-400">Logged in as</span>
-                    <span className="text-sm font-semibold text-slate-200">{session.user.name}</span>
-                  </div>
-                  {session.user.image ? (
-                    <div className="relative w-8 h-8 rounded-full border border-emerald-500/30 overflow-hidden">
-                      <Image 
-                        src={session.user.image} 
-                        alt="User Avatar" 
-                        width={32}
-                        height={32}
-                        className="object-cover"
-                        referrerPolicy="no-referrer"
-                        unoptimized // Skips Vercel/Next optimization compute billing for external avatars while preserving LCP rules
-                      />
+                  {/* Clickable Profile Badge */}
+                  <Link 
+                    href="/profile" 
+                    className="flex items-center gap-3 hover:opacity-80 transition-opacity group"
+                    title="View My Repertoires"
+                  >
+                    <div className="hidden sm:flex flex-col text-right">
+                      <span className="text-xs text-slate-400">Logged in as</span>
+                      <span className="text-sm font-semibold text-slate-200 group-hover:text-emerald-400 transition-colors">
+                        {session.user.name}
+                      </span>
                     </div>
-                  ) : (
-                    <div className="w-8 h-8 rounded-full bg-slate-800 text-emerald-400 border border-emerald-500/30 flex items-center justify-center text-xs font-mono font-bold">
-                      {session.user.name ? session.user.name[0].toUpperCase() : "P"}
-                    </div>
-                  )}
+
+                    {session.user.image ? (
+                      <div className="relative w-8 h-8 rounded-full border border-emerald-500/30 overflow-hidden group-hover:border-emerald-400 transition-colors">
+                        <Image 
+                          src={session.user.image} 
+                          alt="User Avatar" 
+                          width={32}
+                          height={32}
+                          className="object-cover"
+                          referrerPolicy="no-referrer"
+                          unoptimized
+                        />
+                      </div>
+                    ) : (
+                      <div className="w-8 h-8 rounded-full bg-slate-800 text-emerald-400 border border-emerald-500/30 flex items-center justify-center text-xs font-mono font-bold group-hover:border-emerald-400 transition-colors">
+                        {session.user.name ? session.user.name[0].toUpperCase() : "P"}
+                      </div>
+                    )}
+                  </Link>
+
                   <div className="h-4 w-px bg-slate-800" />
                   <SignOut />
                 </div>

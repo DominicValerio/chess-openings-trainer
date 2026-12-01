@@ -1,3 +1,4 @@
+// app/create/new/[...slug]/create-client.tsx
 /* eslint-disable react-hooks/purity */
 "use client";
 import { useState } from "react";
@@ -21,6 +22,9 @@ export function CreateClient({ repertoire, initialLines, isDraft }: any) {
   
   const [moveHistory, setMoveHistory] = useState<MoveRecord[]>([]);
   const [selectedMoveIndex, setSelectedMoveIndex] = useState<number | null>(null);
+  
+  // Track visibility state
+  const [visibility, setVisibility] = useState<"PUBLIC" | "PRIVATE">("PRIVATE");
   
   // Track if we are updating an existing committed line
   const [editingLineId, setEditingLineId] = useState<string | null>(null);
@@ -81,7 +85,6 @@ export function CreateClient({ repertoire, initialLines, isDraft }: any) {
     game.load(moveHistory[index].fen);
   };
 
-  // Loads a committed line back into active state for modifying/editing
   const handleLoadLineForEditing = (line: any) => {
     setEditingLineId(line.id);
     setLineName(line.line_name);
@@ -108,13 +111,11 @@ export function CreateClient({ repertoire, initialLines, isDraft }: any) {
     }
 
     if (editingLineId) {
-      // Update existing line in place
       setLines(lines.map((l: any) => l.id === editingLineId 
         ? { ...l, line_name: lineName || l.line_name, moves: moveHistory }
         : l
       ));
     } else {
-      // Append a completely new line item
       const uniqueId = `temp-${Date.now()}`;
       const newLine = {
         id: uniqueId,
@@ -132,6 +133,7 @@ export function CreateClient({ repertoire, initialLines, isDraft }: any) {
     await saveRepertoireAction({
       name: repertoire.name,
       side: repertoire.side,
+      visibility: visibility,
       lines: lines,
     });
   };
@@ -149,58 +151,97 @@ export function CreateClient({ repertoire, initialLines, isDraft }: any) {
   return (
     <div className="grid grid-cols-[300px_1fr_350px] h-screen bg-slate-950 text-slate-200 overflow-hidden">
       
-      {/* 1. LEFT COLUMN: Line List Sidebar */}
+      {/* 1. LEFT COLUMN: Line List & Repertoire Configuration Sidebar */}
       <div className="border-r border-slate-800 p-6 flex flex-col justify-between h-full bg-slate-900/20">
-        <div>
-          <h1 className="text-xl font-bold mb-6 text-emerald-400">{repertoire.name}</h1>
-          <h3 className="text-xs font-bold uppercase text-slate-500 tracking-wider mb-3">Saved/Drafted Lines</h3>
-          <div className="space-y-3 max-h-[60vh] overflow-y-auto pr-1">
-            {lines.length === 0 ? (
-              <p className="text-xs text-slate-500 italic">No lines created yet.</p>
-            ) : (
-              lines.map((line: any) => {
-                const isActiveSelection = editingLineId === line.id;
-                return (
-                  <div 
-                    key={line.id} 
-                    onClick={() => handleLoadLineForEditing(line)}
-                    className={`p-3 rounded-lg border flex justify-between items-center cursor-pointer transition-all ${
-                      isActiveSelection 
-                        ? "bg-emerald-950/30 border-emerald-500/40 shadow-inner" 
-                        : "bg-slate-900 border-slate-800 hover:border-slate-700"
-                    }`}
-                  >
-                    <div className="flex flex-col min-w-0">
-                      <span className={`font-mono text-sm truncate ${isActiveSelection ? "text-emerald-400 font-bold" : "text-slate-300"}`}>
-                        {line.line_name}
-                      </span>
-                      <span className="text-[10px] text-slate-500 truncate font-mono mt-0.5">
-                        {Array.isArray(line.moves) ? line.moves.slice(0, 3).map((m: any) => m.san).join(" ") : ""}...
-                      </span>
+        <div className="space-y-6">
+          <div>
+            <h1 className="text-xl font-bold text-emerald-400">{repertoire.name}</h1>
+            <p className="text-xs text-slate-400 mt-1 uppercase tracking-wider">{repertoire.side} REPERTOIRE</p>
+          </div>
+
+          <div>
+            <h3 className="text-xs font-bold uppercase text-slate-500 tracking-wider mb-3">Saved/Drafted Lines</h3>
+            <div className="space-y-3 max-h-[45vh] overflow-y-auto pr-1">
+              {lines.length === 0 ? (
+                <p className="text-xs text-slate-500 italic">No lines created yet.</p>
+              ) : (
+                lines.map((line: any) => {
+                  const isActiveSelection = editingLineId === line.id;
+                  return (
+                    <div 
+                      key={line.id} 
+                      onClick={() => handleLoadLineForEditing(line)}
+                      className={`p-3 rounded-lg border flex justify-between items-center cursor-pointer transition-all ${
+                        isActiveSelection 
+                          ? "bg-emerald-950/30 border-emerald-500/40 shadow-inner" 
+                          : "bg-slate-900 border-slate-800 hover:border-slate-700"
+                      }`}
+                    >
+                      <div className="flex flex-col min-w-0">
+                        <span className={`font-mono text-sm truncate ${isActiveSelection ? "text-emerald-400 font-bold" : "text-slate-300"}`}>
+                          {line.line_name}
+                        </span>
+                        <span className="text-[10px] text-slate-500 truncate font-mono mt-0.5">
+                          {Array.isArray(line.moves) ? line.moves.slice(0, 3).map((m: any) => m.san).join(" ") : ""}...
+                        </span>
+                      </div>
+                      {!isDraft && (
+                        <Link 
+                          href={`/learn/engine/${line.id}`} 
+                          className="text-xs bg-slate-800 hover:bg-slate-700 px-3 py-1 rounded shrink-0 ml-2"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          Edit
+                        </Link>
+                      )}
                     </div>
-                    {!isDraft && (
-                      <Link 
-                        href={`/learn/engine/${line.id}`} 
-                        className="text-xs bg-slate-800 hover:bg-slate-700 px-3 py-1 rounded shrink-0 ml-2"
-                        onClick={(e) => e.stopPropagation()} // Stop click from firing line editor reload
-                      >
-                        Edit
-                      </Link>
-                    )}
-                  </div>
-                );
-              })
-            )}
+                  );
+                })
+              )}
+            </div>
           </div>
         </div>
         
         {isDraft && (
-          <button 
-            onClick={handleSave} 
-            className="w-full bg-emerald-600 hover:bg-emerald-500 text-slate-950 font-black py-3 rounded-xl transition-colors text-sm shadow-lg shadow-emerald-600/10"
-          >
-            Save Repertoire to DB
-          </button>
+          <div className="space-y-4 pt-4 border-t border-slate-900">
+            {/* Visibility Toggle Selector */}
+            <div className="space-y-1.5">
+              <label className="text-[10px] font-bold uppercase text-slate-500 tracking-wider block">
+                Repertoire Visibility
+              </label>
+              <div className="grid grid-cols-2 bg-slate-900/50 border border-slate-800 p-1 rounded-xl">
+                <button
+                  type="button"
+                  onClick={() => setVisibility("PRIVATE")}
+                  className={`py-1.5 text-xs rounded-lg transition-all ${
+                    visibility === "PRIVATE"
+                      ? "bg-slate-800 text-emerald-400 font-bold"
+                      : "text-slate-500 hover:text-slate-300"
+                  }`}
+                >
+                  🔒 Private
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setVisibility("PUBLIC")}
+                  className={`py-1.5 text-xs rounded-lg transition-all ${
+                    visibility === "PUBLIC"
+                      ? "bg-slate-800 text-emerald-400 font-bold"
+                      : "text-slate-500 hover:text-slate-300"
+                  }`}
+                >
+                  🌐 Public
+                </button>
+              </div>
+            </div>
+
+            <button 
+              onClick={handleSave} 
+              className="w-full bg-emerald-600 hover:bg-emerald-500 text-slate-950 font-black py-3 rounded-xl transition-colors text-sm shadow-lg shadow-emerald-600/10"
+            >
+              Save Repertoire to DB
+            </button>
+          </div>
         )}
       </div>
 
@@ -229,7 +270,6 @@ export function CreateClient({ repertoire, initialLines, isDraft }: any) {
             <p className="text-xs text-slate-400 mt-0.5">Click any move in the history stream to annotate that exact moment.</p>
           </div>
 
-          {/* Interactive Move Notation Ledger Grid */}
           <div className="flex-grow bg-slate-950 border border-slate-900 rounded-xl p-4 overflow-y-auto">
             <span className="text-xs font-bold text-slate-500 uppercase block mb-2 tracking-wider">Notation History</span>
             {moveHistory.length === 0 ? (
@@ -277,7 +317,6 @@ export function CreateClient({ repertoire, initialLines, isDraft }: any) {
             )}
           </div>
 
-          {/* Targeted Move Commentary Editor */}
           <div className="space-y-4 pt-2">
             <div className="space-y-1.5">
               <label className="text-[11px] font-bold uppercase text-slate-500 tracking-wider">Line Designation Label</label>
